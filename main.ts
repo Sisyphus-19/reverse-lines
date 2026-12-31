@@ -24,16 +24,32 @@ const LF = 0x0a;
 function reverseLines(data) {
   if (data.length === 0) return data;
 
-  // Where each line starts, and where it ends (its LF excluded).
-  const starts = [0];
-  for (let i = 0; i < data.length; i++) {
-    if (data[i] === LF) starts.push(i + 1);
+  // Where each line starts. Buffer.indexOf finds each LF natively
+  // instead of scanning byte by byte in JS, and the starts live in
+  // a growing Uint32Array instead of a JS array; together they keep
+  // the million-line example fast. The byte semantics are unchanged:
+  // only 0x0A is ever looked for, and nothing is decoded.
+  let capacity = 1 << 16;
+  let starts = new Uint32Array(capacity);
+  let lines = 0;
+  starts[lines++] = 0;
+  let from = 0;
+  for (;;) {
+    const at = data.indexOf(LF, from);
+    if (at === -1) break;
+    if (lines === capacity) {
+      const bigger = new Uint32Array(capacity * 2);
+      bigger.set(starts);
+      starts = bigger;
+      capacity *= 2;
+    }
+    starts[lines++] = at + 1;
+    from = at + 1;
   }
   // Text ending in a newline leaves an empty piece behind it;
   // that piece is not a line.
-  if (starts[starts.length - 1] === data.length) starts.pop();
+  if (starts[lines - 1] === data.length) lines--;
 
-  const lines = starts.length;
   const endsWithLf = data[data.length - 1] === LF;
   const out = Buffer.allocUnsafe(data.length + (endsWithLf ? 0 : 1));
 
@@ -41,8 +57,14 @@ function reverseLines(data) {
   for (let k = lines - 1; k >= 0; k--) {
     const start = starts[k];
     const end = k + 1 < lines ? starts[k + 1] - 1 : (endsWithLf ? data.length - 1 : data.length);
-    data.copy(out, pos, start, end);
-    pos += end - start;
+    // Most lines are short, and copying them byte by byte beats a
+    // Buffer.copy call each; long lines still go through copy.
+    if (end - start < 32) {
+      for (let i = start; i < end; i++) out[pos++] = data[i];
+    } else {
+      data.copy(out, pos, start, end);
+      pos += end - start;
+    }
     out[pos++] = LF;
   }
   return out;
